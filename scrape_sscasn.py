@@ -10,13 +10,16 @@ from __future__ import annotations
 import json
 import re
 import ssl
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-API_URL = "https://api-rekrutmen.bkn.go.id/portal/api/spf"
+EVENT_URL = "https://api-rekrutmen.bkn.go.id/portal/api/event"
+SPF_BASE_URL = "https://api-rekrutmen.bkn.go.id/portal/api/spf"
 
 HEADERS = {
     "User-Agent": (
@@ -72,23 +75,36 @@ CITY_RE = re.compile(
 )
 
 
-def fetch_formasi() -> list[dict[str, Any]]:
-    """Ambil seluruh data formasi dari API SSCASN BKN."""
-    req = urllib.request.Request(API_URL, headers=HEADERS)
-    # Gunakan default context; fallback tanpa verifikasi jika environment Windows gagal cek CRL
+def _get_json(url: str) -> dict[str, Any]:
+    """Ambil JSON dari endpoint BKN dengan fallback SSL jika cek CRL Windows gagal."""
+    req = urllib.request.Request(url, headers=HEADERS)
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8"))
     except urllib.error.URLError:
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         with urllib.request.urlopen(req, timeout=60, context=ctx) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8"))
 
-    if payload.get("error") is not False or not isinstance(payload.get("data"), list):
-        raise RuntimeError(f"Respon API tidak sesuai: {payload.get('message')}")
-    return payload["data"]
+
+def fetch_formasi() -> list[dict[str, Any]]:
+    """Ambil seluruh data formasi dari semua event di API SSCASN BKN."""
+    ev_payload = _get_json(EVENT_URL)
+    if ev_payload.get("error") is not False or not isinstance(ev_payload.get("data"), list):
+        raise RuntimeError(f"Respon API event tidak sesuai: {ev_payload.get('message')}")
+
+    all_rows: list[dict[str, Any]] = []
+    for ev in ev_payload["data"]:
+        event_id = ev.get("event_id")
+        if not event_id:
+            continue
+        spf_payload = _get_json(f"{SPF_BASE_URL}/{urllib.parse.quote(str(event_id))}")
+        if spf_payload.get("error") is False and isinstance(spf_payload.get("data"), list):
+            print(f"  - Event '{ev.get('nama_event')}': {len(spf_payload['data'])} baris")
+            all_rows.extend(spf_payload["data"])
+    return all_rows
 
 
 def extract_daerah(lokasi_formasi: str | None) -> str:
